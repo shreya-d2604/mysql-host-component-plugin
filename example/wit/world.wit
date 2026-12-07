@@ -1,0 +1,7 @@
+package wasmcloud:mysql-notes@0.1.0;
+
+world notes {
+  include wasmcloud:mysql/imports@0.1.0;
+  import wasi:http/types@0.3.0;
+  export wasi:http/handler@0.3.0;
+}

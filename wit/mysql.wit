@@ -1,0 +1,224 @@
+package wasmcloud:mysql@0.1.0;
+
+/// Types shared by `query`, `prepared` and `transactions`.
+///
+/// The server a call reaches, and the user it logs in as, are set in the
+/// binding's config. Nothing here names a server. A component that needs more
+/// than one connection imports `query`, `prepared` or `transactions` again under
+/// a name, `import reporting: wasmcloud:mysql/query@0.1.0;`, and each name has
+/// its own config.
+interface types {
+  /// An error the database itself reported.
+  record db-error {
+    /// The five-character SQLSTATE, e.g. `23000`. Empty if the server sent
+    /// none.
+    code: string,
+    /// MySQL's own error number, e.g. `1062` for a duplicate key. More
+    /// specific than `code`.
+    number: u16,
+    message: string,
+  }
+
+  /// Why a call failed. Later versions may add cases, so always keep a
+  /// catch-all arm.
+  variant error {
+    /// The connection to the database failed. A later call may succeed.
+    connection-failed(string),
+    /// The wrong number of parameters, or a parameter that cannot be sent,
+    /// such as a date that does not exist.
+    invalid-params(string),
+    /// The database rejected or failed the statement.
+    query-failed(db-error),
+    /// A returned value could not be converted into a `mysql-value`.
+    value-conversion-failed(string),
+    /// The query returned more rows than the binding's `max_rows`, which is
+    /// carried here. Page through the result with `limit`.
+    too-many-rows(u32),
+    /// The token is not one this import holds: it never prepared it, or the
+    /// plugin has restarted since. Prepare the statement again.
+    unknown-prepared-statement,
+    /// No connection became available in time: all are busy, or the database
+    /// cannot be reached.
+    timeout,
+    /// Anything that does not fit the cases above.
+    other(string),
+  }
+
+  record date {
+    year: u16,
+    month: u8,
+    day: u8,
+  }
+
+  record datetime {
+    date: date,
+    hour: u8,
+    minute: u8,
+    second: u8,
+    microsecond: u32,
+  }
+
+  /// MySQL's `TIME`: a time of day, or a signed length of time, from
+  /// `-838:59:59` to `838:59:59`.
+  record time {
+    negative: bool,
+    hours: u16,
+    minutes: u8,
+    seconds: u8,
+    microsecond: u32,
+  }
+
+  /// A MySQL value, as a query parameter or a result.
+  variant mysql-value {
+    null,
+    /// `BOOLEAN`, which is `TINYINT(1)`.
+    boolean(bool),
+    tinyint(s8),
+    tinyint-unsigned(u8),
+    smallint(s16),
+    smallint-unsigned(u16),
+    /// `MEDIUMINT` and `INT`.
+    int(s32),
+    int-unsigned(u32),
+    bigint(s64),
+    bigint-unsigned(u64),
+    float(f32),
+    double(f64),
+    /// `DECIMAL`, as text so that no precision is lost.
+    decimal(string),
+    year(u16),
+    /// A zero date, `0000-00-00`, is returned as `null`.
+    date(date),
+    time(time),
+    /// `DATETIME`, which carries no time zone.
+    datetime(datetime),
+    /// `TIMESTAMP`, in UTC.
+    timestamp(datetime),
+    /// `CHAR`, `VARCHAR`, the `TEXT` types, `ENUM` and `SET`.
+    text(string),
+    /// `BINARY`, `VARBINARY`, the `BLOB` types and `GEOMETRY`.
+    bytes(list<u8>),
+    bit(u64),
+    json(string),
+  }
+
+  type column-name = string;
+
+  /// One row: the value at index `i` belongs to the column at index `i`.
+  type row = list<mysql-value>;
+
+  /// What a query returned.
+  record query-result {
+    columns: list<column-name>,
+    rows: list<row>,
+  }
+
+  /// What a statement run for its effect did.
+  record exec-result {
+    rows-affected: u64,
+    /// The `AUTO_INCREMENT` value the statement generated, or 0.
+    last-insert-id: u64,
+  }
+}
+
+/// Querying a MySQL database.
+interface query {
+  use types.{mysql-value, column-name, row, query-result, error};
+
+  /// Runs one statement and returns all of its rows, up to the binding's
+  /// `max_rows`. Write parameters as `?`.
+  ///
+  /// ```
+  /// SELECT email, username FROM users WHERE id = ?;
+  /// ```
+  query: async func(query: string, params: list<mysql-value>) -> result<query-result, error>;
+
+  /// Runs one or more statements separated by `;`, discarding any rows. It
+  /// takes no parameters, so never build the text from untrusted input. Use it
+  /// for migrations, and for statements MySQL cannot prepare.
+  query-batch: async func(query: string) -> result<_, error>;
+}
+
+/// Preparing a statement once and running it many times.
+interface prepared {
+  use types.{mysql-value, exec-result, error};
+
+  /// Names a prepared statement. Opaque, and only good for the workload, and
+  /// the import, that prepared it.
+  type prepared-statement-token = string;
+
+  /// Checks `statement` against the database and remembers it. Preparing the
+  /// same text again returns the same token.
+  prepare: async func(statement: string) -> result<prepared-statement-token, error>;
+
+  /// Runs a prepared statement for its effect.
+  exec: async func(stmt-token: prepared-statement-token, params: list<mysql-value>) -> result<exec-result, error>;
+}
+
+/// Statements that succeed or fail together, with the caller's own logic
+/// between them.
+interface transactions {
+  use types.{mysql-value, query-result, exec-result, error};
+
+  /// An open transaction. It keeps one of the import's connections to itself
+  /// until it ends:
+  ///
+  /// - `commit` saves its work.
+  /// - `rollback`, or dropping it, undoes its work.
+  /// - A statement that fails undoes all of its work.
+  /// - After 30 seconds, or when the workload stops, its work is undone.
+  ///
+  /// A call on a transaction that has ended fails with `other`, except that
+  /// `rollback` succeeds if the work is already undone.
+  ///
+  /// Do not send `commit`, `set autocommit`, or a statement that saves by
+  /// itself, such as `create table`, through it: they save work that `rollback`
+  /// can then no longer undo, and after `set autocommit = 1` that includes the
+  /// work that follows.
+  resource transaction {
+    /// Runs one statement and returns its rows, as `query.query` does.
+    query: async func(query: string, params: list<mysql-value>) -> result<query-result, error>;
+
+    /// Runs one statement for its effect.
+    exec: async func(query: string, params: list<mysql-value>) -> result<exec-result, error>;
+
+    commit: async func() -> result<_, error>;
+
+    rollback: async func() -> result<_, error>;
+  }
+
+  /// Opens a transaction on one of the import's connections.
+  begin: async func() -> result<transaction, error>;
+}
+
+/// What a workload that uses MySQL imports.
+world imports {
+  import types;
+  import query;
+  import prepared;
+  import transactions;
+}
+
+/// The host component plugin itself. Workloads use the `imports` world
+/// instead.
+world plugin {
+  /// Names the workload calling, and the import it calls through, so each
+  /// uses its own connections.
+  import wasmcloud:host/identity@0.1.4;
+  /// Paces the loop that shares the thread between tokio and everything else.
+  import wasi:clocks/monotonic-clock@0.3.0;
+  /// The host's log.
+  import wasi:logging/logging@0.1.0-draft;
+
+  /// Exported so that the host knows the plugin serves these types itself.
+  export types;
+  export query;
+  export prepared;
+  export transactions;
+
+  /// Opens a workload's connection pools when it deploys, and closes them
+  /// when it stops.
+  export wasmcloud:host/workload-lifecycle@0.1.4;
+  /// The long-lived task that drives tokio, and so the connections.
+  export wasi:cli/run@0.3.0;
+}

@@ -1,0 +1,3 @@
+[overrides]
+# The interface lives next to the plugin that serves it.
+"wasmcloud:mysql" = { path = "../wit" }

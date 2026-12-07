@@ -1,0 +1,33 @@
+version: 2.0.0
+
+build:
+  command: cargo build --release --target wasm32-wasip2
+  component_path: target/wasm32-wasip2/release/mysql_notes.wasm
+
+dev:
+  address: 127.0.0.1:8000
+  plugins:
+    - id: wasmcloud-mysql
+      # Built by `wash build` in the directory above.
+      file: ../target/wasm32-wasip2/release/mysql_component_plugin.wasm
+      # Where the server is and who the plugin logs in as. The host lays every
+      # workload's own `wasmcloud:mysql` config over this.
+      config:
+        url: mysql://app:app@host.wasmcloud.internal:3307
+      # The keys only the operator may set. Under `workloadConfig: deny`, the
+      # default for `wash host`, a workload that sets one fails to deploy.
+      # `wash dev` allows it unless this entry says `workloadConfig: deny`.
+      hostOwnedKeys: [url, ssl_ca]
+      # `host.wasmcloud.internal` is the machine `wash dev` runs on, so this
+      # reaches MySQL on the port Docker publishes. The plugin may use only the
+      # ports listed here.
+      allowedHostLoopbackPorts: [3307]
+
+  # What this workload asks of the plugin: the interfaces, and its database.
+  host_interfaces:
+    - namespace: wasmcloud
+      package: mysql
+      interfaces: [types, query, prepared, transactions]
+      version: 0.1.0
+      config:
+        database: notes
