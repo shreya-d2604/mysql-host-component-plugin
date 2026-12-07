@@ -44,13 +44,27 @@ You need Linux, Docker, `clang`, [`wash`](https://wasmcloud.com/docs/installatio
    ./example/dev.sh
    ```
 
-3. In another terminal, save a note and read it back:
+3. In another terminal, create the table, then add, read, update and delete a
+   note:
 
    ```sh
+   # Create the table
    curl -X POST http://127.0.0.1:8000/init
+
+   # Add a note. This prints its id
    curl -X POST http://127.0.0.1:8000/notes --data-binary 'hello from mysql'
+
+   # Read all notes
    curl http://127.0.0.1:8000/notes
+
+   # Update note 1
+   curl -X PUT http://127.0.0.1:8000/notes/1 --data-binary 'hello again'
+
+   # Delete note 1
+   curl -X DELETE http://127.0.0.1:8000/notes/1
    ```
+
+   If your note has another id, use it in place of `1`.
 
 The script runs `wash` from a Docker image because the released `wash` binaries
 leave out the `host-component-plugins` feature. If your `wash` has it, run
